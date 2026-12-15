@@ -1,5 +1,6 @@
 import { neon } from '@neondatabase/serverless';
 import { fetchUserProfile } from '@/lib/userUtils';
+import { computeStreak } from '@/lib/streaks';
 import {
   AREAS,
   loadSessions,
@@ -85,6 +86,32 @@ export interface Insight {
 
 // --- Loading ---------------------------------------------------------------------------
 
+// Days with any log (meal, weigh-in, workout, activity — not BMR/steps rows), for streaks
+export async function loadLoggedDays(
+  clerkId: string,
+  from: string,
+  to: string
+) {
+  const rows = await sql`
+    SELECT DISTINCT day FROM (
+      SELECT to_char(created_at, 'YYYY-MM-DD') AS day FROM meals
+      WHERE clerk_id = ${clerkId} AND created_at::date BETWEEN ${from}::date AND ${to}::date
+      UNION
+      SELECT to_char(date, 'YYYY-MM-DD') FROM weights
+      WHERE clerk_id = ${clerkId} AND date BETWEEN ${from}::date AND ${to}::date
+      UNION
+      SELECT to_char(scheduled_date, 'YYYY-MM-DD') FROM workout_sessions
+      WHERE clerk_id = ${clerkId} AND scheduled_date BETWEEN ${from}::date AND ${to}::date
+      UNION
+      SELECT to_char(created_at, 'YYYY-MM-DD') FROM activities
+      WHERE clerk_id = ${clerkId} AND created_at::date BETWEEN ${from}::date AND ${to}::date
+        AND activity_description NOT ILIKE '%basal metabolic rate%'
+        AND activity_description NOT ILIKE '%daily steps%'
+    ) logs
+  `;
+  return rows.map(r => r.day as string);
+}
+
 // `today` is the user's local date (sent by the app); defaults to `to`, the usual case.
 export async function loadProgress(
   clerkId: string,
@@ -151,23 +178,7 @@ export async function loadProgress(
         WHERE clerk_id = ${clerkId} AND date BETWEEN ${from}::date AND ${to}::date
       `,
     // Any log at all, for streaks (looks back further than the range)
-    sql`
-        SELECT DISTINCT day FROM (
-          SELECT to_char(created_at, 'YYYY-MM-DD') AS day FROM meals
-          WHERE clerk_id = ${clerkId} AND created_at::date BETWEEN ${streakFrom}::date AND ${to}::date
-          UNION
-          SELECT to_char(date, 'YYYY-MM-DD') FROM weights
-          WHERE clerk_id = ${clerkId} AND date BETWEEN ${streakFrom}::date AND ${to}::date
-          UNION
-          SELECT to_char(scheduled_date, 'YYYY-MM-DD') FROM workout_sessions
-          WHERE clerk_id = ${clerkId} AND scheduled_date BETWEEN ${streakFrom}::date AND ${to}::date
-          UNION
-          SELECT to_char(created_at, 'YYYY-MM-DD') FROM activities
-          WHERE clerk_id = ${clerkId} AND created_at::date BETWEEN ${streakFrom}::date AND ${to}::date
-            AND activity_description NOT ILIKE '%basal metabolic rate%'
-            AND activity_description NOT ILIKE '%daily steps%'
-        ) logs
-      `,
+    loadLoggedDays(clerkId, streakFrom, today > to ? today : to),
     loadSessions(clerkId, from, to),
   ]);
 
@@ -255,8 +266,9 @@ export async function loadProgress(
     days,
     targets,
     sessions,
-    loggedDays.map(r => r.day as string),
+    loggedDays,
     to,
+    today,
     lastWeighIn[0]?.day ?? null,
     profile?.weight
   );
@@ -280,6 +292,7 @@ function summarize(
   sessions: Sessions,
   loggedDays: string[],
   to: string,
+  today: string,
   lastWeighIn: string | null,
   profileWeight: number | undefined
 ) {
@@ -417,21 +430,8 @@ function summarize(
   };
 
   // Consistency
-  const loggedSet = new Set(loggedDays);
-  let cursor = loggedSet.has(to) ? to : addDays(to, -1);
-  let currentStreak = 0;
-  while (loggedSet.has(cursor)) {
-    currentStreak++;
-    cursor = addDays(cursor, -1);
-  }
-  let bestStreak = 0;
-  let run = 0;
-  let previous: string | null = null;
-  for (const day of [...loggedSet].sort()) {
-    run = previous && diffDays(previous, day) === 1 ? run + 1 : 1;
-    bestStreak = Math.max(bestStreak, run);
-    previous = day;
-  }
+  // Same rules as the streak badges (earned freezes) — src/lib/streaks.ts
+  const { currentStreak, bestStreak } = computeStreak(loggedDays, today);
   const consistency = {
     currentStreak,
     bestStreak,
