@@ -2,6 +2,7 @@ import { neon } from '@neondatabase/serverless';
 import { getDayBounds, parseLocalDate } from '@/lib/dateUtils';
 import {
   EQUIPMENT_KEYS,
+  IMAGE_BASE_URL,
   LOCATION_KEYS,
   MUSCLE_FOCUS,
   type EquipmentKey,
@@ -640,4 +641,44 @@ export async function suggestWorkouts(
   return ranked
     .filter(s => (seen.has(s.title) ? false : (seen.add(s.title), true)))
     .slice(0, 4);
+}
+
+// Card photo for the home workout: always a plain bodyweight move from the exercise
+// library (free-exercise-db), never a cached template's first exercise, which can show
+// a dumbbell or bench even with no equipment selected
+const HOME_PHOTOS: Partial<Record<StyleKey, string>> = {
+  strength: 'Pushups/0.jpg',
+  hiit: 'Mountain_Climbers/0.jpg',
+  mobility: 'Bodyweight_Squat/0.jpg',
+};
+export const homeWorkoutPhoto = (style: StyleKey) =>
+  IMAGE_BASE_URL + (HOME_PHOTOS[style] ?? HOME_PHOTOS.strength);
+
+// "No gym today?" — a short full-body session at home with no equipment, one of the
+// recommended card's options on the Activity tab. Matches the day's top pick in spirit:
+// mobility on a recovery day, HIIT for weight loss, bodyweight strength otherwise.
+export function homeWorkoutFor(
+  top: Suggestion | undefined,
+  fitnessGoal: string | null | undefined
+): Suggestion {
+  const recovery = top?.kind === 'recovery';
+  const style: StyleKey = recovery
+    ? 'mobility'
+    : fitnessGoal === 'lose_weight'
+      ? 'hiit'
+      : 'strength';
+  const inputs: BuilderInputs = {
+    // Must be one of DURATIONS (exerciseLibrary.ts) or the builder rejects it
+    duration: 15,
+    focus: ['full_body'],
+    location: 'home',
+    equipment: [],
+    style,
+  };
+  return {
+    inputs,
+    title: titleFor(inputs),
+    reason: 'No equipment needed. Just you and a bit of floor.',
+    kind: recovery ? 'recovery' : style === 'hiit' ? 'cardio' : 'strength',
+  };
 }

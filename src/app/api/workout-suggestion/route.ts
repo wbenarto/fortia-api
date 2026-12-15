@@ -6,14 +6,20 @@ import {
   loadExercises,
   type WorkoutBlock,
 } from '@/lib/workoutBuilder';
-import { suggestWorkouts, type Suggestion } from '@/lib/workoutSuggestion';
+import {
+  homeWorkoutFor,
+  homeWorkoutPhoto,
+  suggestWorkouts,
+  type Suggestion,
+} from '@/lib/workoutSuggestion';
 import { neon } from '@neondatabase/serverless';
 import { NextRequest, NextResponse } from 'next/server';
 
 const sql = neon(process.env.DATABASE_URL!);
 
 // GET ?clerkId=…&date=YYYY-MM-DD&location=gym&equipment=dumbbells,bench
-// Today's suggested workouts (best first) from the user's history — DB only, no AI.
+// Today's suggested workouts (best first) from the user's history — DB only, no AI —
+// plus `homeWorkout`, a short no-equipment session to do at home.
 // location/equipment are the app's saved builder choices, used until the user has
 // built workouts of their own. Also returns any workout in progress / done today so
 // the card can show Resume or Done instead.
@@ -50,10 +56,15 @@ export async function GET(request: NextRequest) {
         .filter(Boolean),
     });
 
+    // Plus a no-equipment home workout, with a fixed bodyweight photo
+    const home = homeWorkoutFor(list[0], profile?.fitness_goal);
+    const withPhotos = await withImages(list);
+
     return NextResponse.json({
       success: true,
       data: {
-        suggestions: await withImages(list),
+        suggestions: withPhotos,
+        homeWorkout: { ...home, image: homeWorkoutPhoto(home.inputs.style) },
         inProgress: inProgress[0] || null,
         completedToday: completed[0] || null,
       },
